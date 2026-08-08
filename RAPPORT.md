@@ -7,7 +7,7 @@
 
 ## 1. Vue d'ensemble
 
-Plateforme e-commerce **multi-vendeur** (Côte d'Ivoire 🇨🇮) où chaque boutique a sa
+Plateforme e-commerce **multi-vendeur** où chaque boutique a sa
 **vitrine publique**, son **espace vendeur** (dashboard), et une **messagerie
 acheteur ↔ vendeur en temps réel**. Les commandes sont validées par le client
 via **WhatsApp** (lien `wa.me`) ou par paiement mobile/espèces, puis confirmées
