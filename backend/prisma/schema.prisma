@@ -1,0 +1,313 @@
+// Prisma schema — Plateforme e-commerce multi-vendeur
+// Architecture (docs/architecture) : User (1..N) Boutique, Boutique (1..N)
+// Product / Order / Conversation. Messagerie temps réel sans Redis (mono-instance).
+// Les statuts/paiements/paramètres suivent les contrats du frontend `plateforme/`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ===== Énumérations =====
+
+enum Role {
+  ADMIN // Super administrateur de la plateforme
+  VENDEUR // Propriétaire d'une ou plusieurs boutiques
+  CLIENT // Acheteur public
+}
+
+enum BoutiqueStatus {
+  PENDING // En attente de vérification (KYC, documents)
+  ACTIVE // Visible sur la plateforme, produits achetables
+  SUSPENDED // Blocage administratif temporaire
+  CLOSED // Suppression logique
+}
+
+enum OrderStatus {
+  PENDING
+  WHATSAPP_CONFIRMED
+  SHIPPING
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  MOBILE_MONEY
+  CASH_ON_DELIVERY
+  CARD
+  WHATSAPP_DIRECT
+}
+
+enum MessageSender {
+  CLIENT
+  VENDEUR
+}
+
+// ===== Modèles =====
+
+model User {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  password    String // Hash bcrypt
+  name        String?
+  phone       String?
+  role        Role     @default(CLIENT)
+  // Refresh token courant (hash) — rotation à chaque renouvellement
+  refreshTokenHash String?
+
+  boutiques    Boutique[]
+  conversations Conversation[] @relation("ConversationClient")
+  orders       Order[]
+  messages     Message[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([role])
+}
+
+model Boutique {
+  id             String   @id @default(cuid())
+  name           String
+  slug           String   @unique // URL publique : /boutique/[slug]
+  tagline        String?
+  description    String?
+  status         BoutiqueStatus @default(PENDING)
+  plan           String   @default("starter") // Formule d'abonnement (frontend Paramètres)
+
+  // Identité & contacts (ShopConfig)
+  email          String?
+  phone          String?
+  city           String?
+  country        String?
+  whatsappNumber String?
+
+  // Visuels
+  coverImage     String?
+  logoImage      String?
+
+  // Notes de confiance affichées sur les fiches produit
+  deliveryShortLabel String?
+  deliveryNote       String?
+  warrantyNote       String?
+  paymentNote        String?
+
+  // Paramètres structurés (ShopConfig) — JSON côté DB
+  socialLinks    Json? // { instagram, facebook, twitter, linkedin, tiktok }
+  deliveryPacks  Json? // [{ id, name, price, description, badge? }]
+  promotions     Json? // [{ productId, discountPercent }]
+  notifications  Json? // [{ id, label, description, enabled }]
+
+  ownerId String
+  owner   User    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  categories    Category[]
+  products      Product[]
+  orders        Order[]
+  conversations Conversation[]
+  subscribers   Subscriber[]
+  sellerNotifications Notification[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId])
+  @@index([status])
+}
+
+model Category {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String
+  boutiqueId String
+  boutique  Boutique @relation(fields: [boutiqueId], references: [id], onDelete: Cascade)
+  parentId  String?
+  parent    Category? @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  Category[] @relation("CategoryTree")
+
+  products Product[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([boutiqueId, slug])
+  @@index([boutiqueId])
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String
+  description String?
+  price       Decimal  @db.Decimal(12, 2)
+  oldPrice    Decimal? @db.Decimal(12, 2)
+  currency    String   @default("XOF") // FCFA
+  stock       Int      @default(0)
+  sku         String?
+  isFeatured  Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  images      String[] // URLs (max 5)
+
+  boutiqueId  String
+  boutique    Boutique @relation(fields: [boutiqueId], references: [id], onDelete: Cascade)
+  categoryId  String?
+  category    Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  variants    Variant[]
+  reviews     Review[]
+  orderItems  OrderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([boutiqueId, slug])
+  @@index([boutiqueId, isActive])
+  @@index([boutiqueId, categoryId])
+  @@index([boutiqueId, price])
+  @@index([isFeatured])
+}
+
+model Variant {
+  id         String   @id @default(cuid())
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  name       String // ex: "Taille"
+  value      String // ex: "L"
+  priceDelta Decimal? @db.Decimal(12, 2) // Surcharge (+/-) sur le prix de base
+  stock      Int      @default(0)
+
+  orderItems OrderItem[]
+
+  @@unique([productId, name, value])
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  author    String
+  rating    Int // 1 à 5
+  comment   String?
+  createdAt DateTime @default(now())
+
+  @@index([productId])
+}
+
+model Order {
+  id             String      @id @default(cuid())
+  reference      String      @unique // ex: AC-8902
+  boutiqueId     String
+  boutique       Boutique    @relation(fields: [boutiqueId], references: [id], onDelete: Restrict)
+  userId         String?     // Client connecté (optionnel)
+  user           User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  customerName   String
+  customerPhone  String
+  customerEmail  String?
+  city           String?
+  country        String?
+
+  status         OrderStatus @default(PENDING)
+  paymentMethod  PaymentMethod @default(MOBILE_MONEY)
+
+  // Motif d'annulation fourni par le client (optionnel) — visible au vendeur
+  cancellationReason String?
+
+  deliveryName   String?
+  deliveryPrice  Decimal     @default(0) @db.Decimal(12, 2)
+  total          Decimal     @db.Decimal(12, 2) // items + livraison, recalculé serveur
+  notes          String?
+
+  items     OrderItem[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([boutiqueId, status])
+  @@index([boutiqueId, createdAt])
+}
+
+model OrderItem {
+  id           String  @id @default(cuid())
+  orderId      String
+  order        Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId    String?
+  product      Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variantId    String?
+  variant      Variant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  productName  String // Snapshot au moment de la commande
+  variantLabel String?
+  quantity     Int
+  unitPrice    Decimal @db.Decimal(12, 2) // Snapshot du prix unitaire
+
+  @@index([orderId])
+}
+
+model Conversation {
+  id           String   @id @default(cuid())
+  boutiqueId   String
+  boutique     Boutique @relation(fields: [boutiqueId], references: [id], onDelete: Cascade)
+  // Client : user connecté (optionnel) ou simple visiteur identifié par téléphone
+  userId       String?
+  user         User?    @relation("ConversationClient", fields: [userId], references: [id], onDelete: SetNull)
+  clientName   String
+  clientPhone  String?
+  lastMessageAt DateTime @default(now())
+
+  messages Message[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([boutiqueId])
+  @@index([userId])
+}
+
+model Message {
+  id             String        @id @default(cuid())
+  conversationId String
+  conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderRole     MessageSender
+  senderId       String? // User.id de l'expéditeur (si connecté)
+  sender         User?         @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  content        String
+  readAt         DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+model Subscriber {
+  id         String   @id @default(cuid())
+  email      String
+  boutiqueId String
+  boutique   Boutique @relation(fields: [boutiqueId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@unique([boutiqueId, email])
+  @@index([boutiqueId])
+}
+
+/**
+ * Notification affichée au VENDEUR dans son dashboard (cloche) : créée côté
+ * serveur sur des événements métier (ex. annulation de commande par un client).
+ */
+model Notification {
+  id             String   @id @default(cuid())
+  boutiqueId     String
+  boutique       Boutique @relation(fields: [boutiqueId], references: [id], onDelete: Cascade)
+  type           String // ex: "order_cancelled"
+  title          String
+  message        String?
+  orderReference String? // ex: "#AC-8901" — lien vers l'onglet Commandes
+  readAt         DateTime? // null = non lue
+  createdAt      DateTime @default(now())
+
+  @@index([boutiqueId, readAt])
+  @@index([boutiqueId, createdAt])
+}

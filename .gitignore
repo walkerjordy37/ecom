@@ -1,0 +1,11 @@
+# Dépôt limité à backend/ + plateforme/ + RAPPORT.md
+# Les dossiers suivants ne sont PAS poussés :
+/ecom-api/
+/docs/
+backend_phase.txt
+frontend_phase.txt
+
+# Logs / temporaires
+*.log
+.tmp/
+.DS_Store
